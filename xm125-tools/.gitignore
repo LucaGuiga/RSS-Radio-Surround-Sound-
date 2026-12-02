@@ -1,0 +1,9 @@
+# Bench notes and the XM125 flash copy stay local (repo is public; the copy is Acconeer's firmware)
+NOTES.md
+xm125_flash.bin
+# PlatformIO build output
+*/.pio/
+*/.vscode/
+
+# Click to start app, built by make_app.sh (machine specific)
+XM125 Radar.app/
