@@ -1,7 +1,8 @@
 // XM125 distance readout (I2C distance detector app, SDK a121-v1.14.0).
 // Sequence from "XM125 I2C Distance Detector User Guide" sections 2.3 and 5.2.
 // Serial output: one line per reading. First token: distance in mm as an integer, or NONE.
-// Then key=value diagnostics: strength (dB), peaks, edge (near start edge flag), temp (C).
+// Then key=value diagnostics: strength (dB), peaks, edge (near start edge flag), temp (C),
+// speed (m/s, negative = moving toward the sensor; only when the previous reading was also a distance).
 // Lines starting with '#' are setup/diagnostic messages (skip them when parsing).
 #include <Arduino.h>
 #include <Wire.h>
@@ -27,6 +28,15 @@ const uint32_t RESULT_NUM_DISTANCES = 0x0000000FUL, RESULT_NEAR_START_EDGE = 0x0
 
 const uint32_t START_MM = 250, END_MM = 3000;   // the detector defaults (6.2.26, 6.2.27)
 const uint32_t PERIOD_MS = 250;                 // about 4 readings per second
+
+// Speed from change in distance between readings, smoothed (exponential moving average).
+// Reset on NONE, errors, gaps, or a jump too big to be motion (the detector switched to another object).
+const float SPEED_ALPHA = 0.5f;                 // 1 = no smoothing; lower = smoother but slower to react
+const uint32_t SPEED_MAX_GAP_MS = 1000;         // older previous reading: start over
+const float SPEED_MAX_MPS = 5.0f;               // faster than this between two readings: treat as a jump
+float lastMm = NAN, speedAvg = NAN;
+uint32_t lastMs = 0;
+void speedReset() { lastMm = NAN; speedAvg = NAN; }
 
 bool readReg(uint16_t reg, uint32_t &value) {
   Wire.beginTransmission(XM125);
@@ -89,7 +99,7 @@ bool setup_detector() {
   return true;
 }
 
-bool ready = false;
+bool ready = false;   // (speedReset() is also called whenever setup runs again)
 
 void setup() {
   Serial.begin(115200);
@@ -101,6 +111,7 @@ void setup() {
 
 void loop() {
   if (!ready) {             // retry setup every 3 s until it works
+    speedReset();
     delay(3000);
     ready = setup_detector();
     return;
@@ -117,9 +128,10 @@ void loop() {
     return;
   }
   if (!readReg(REG_DISTANCE_RESULT, result)) { Serial.println("# error: could not read result"); return; }
-  if (result & RESULT_MEASURE_ERROR) { Serial.println("# error: measurement failed"); }
+  if (result & RESULT_MEASURE_ERROR) { Serial.println("# error: measurement failed"); speedReset(); }
   else if (result & RESULT_CALIBRATION_NEEDED) {
     Serial.println("# recalibrating");
+    speedReset();
     writeReg(REG_COMMAND, CMD_RECALIBRATE);
     waitNotBusy(status, 10000);
   } else {
@@ -131,12 +143,24 @@ void loop() {
     int temp = (int16_t)(result >> 16);
     uint32_t mm, rawStrength;
     if (peaks > 0) {
-      if (readReg(REG_PEAK0_DISTANCE, mm) && readReg(REG_PEAK0_STRENGTH, rawStrength))
-        Serial.printf("%lu strength=%.1f peaks=%lu edge=%d temp=%d\n", (unsigned long)mm,
+      if (readReg(REG_PEAK0_DISTANCE, mm) && readReg(REG_PEAK0_STRENGTH, rawStrength)) {
+        Serial.printf("%lu strength=%.1f peaks=%lu edge=%d temp=%d", (unsigned long)mm,
                       (int32_t)rawStrength / 1000.0, (unsigned long)peaks, edge, temp);
-      else Serial.println("# error: could not read peak 0");
+        // mm per ms is the same as m/s. t0 is when this measurement was started.
+        if (!isnan(lastMm) && t0 - lastMs <= SPEED_MAX_GAP_MS && t0 != lastMs) {
+          float raw = ((float)mm - lastMm) / (float)(t0 - lastMs);
+          if (fabsf(raw) > SPEED_MAX_MPS) speedAvg = NAN;          // jump, not motion
+          else {
+            speedAvg = isnan(speedAvg) ? raw : SPEED_ALPHA * raw + (1 - SPEED_ALPHA) * speedAvg;
+            Serial.printf(" speed=%.3f", speedAvg);
+          }
+        }
+        Serial.println();
+        lastMm = (float)mm; lastMs = t0;
+      } else { Serial.println("# error: could not read peak 0"); speedReset(); }
     } else {
       Serial.printf("NONE peaks=0 edge=%d temp=%d\n", edge, temp);
+      speedReset();
     }
   }
   uint32_t spent = millis() - t0;

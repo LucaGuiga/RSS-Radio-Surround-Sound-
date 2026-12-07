@@ -2,7 +2,8 @@
 
 The ESP32 (esp32_distance firmware) prints one line per reading. First token: distance in mm, or NONE.
 Then key=value diagnostics: strength (dB), peaks, edge (1 = object at the start of the range, no clear peak),
-temp (C). The display shows meters; NONE with edge=1 is shown separately as NEAR EDGE.
+temp (C), speed (m/s from change in distance, negative = toward the sensor; missing right after a gap).
+The display shows meters; NONE with edge=1 is shown separately as NEAR EDGE.
 Lines starting with '#' are diagnostics and are shown in the status line, not plotted.
 
 Window:
@@ -158,9 +159,11 @@ def build(feed, snapshot=None):
             else:
                 big.set_text(f"{mm / 1000:.2f} m"); big.set_color(fg)
                 dot.set_data([mm / 1000], [0]); beam.set_data([0, mm / 1000], [0, 0])
-                st, pk = info.get("strength"), info.get("peaks")
+                st, pk, sp = info.get("strength"), info.get("peaks"), info.get("speed")
                 now_txt = (f"strength {st:.1f} dB" if st is not None else "strength unavailable") + \
-                          (f"  ·  {int(pk)} peak{'s' if pk != 1 else ''}" if pk is not None else "")
+                          (f"  ·  {int(pk)} peak{'s' if pk != 1 else ''}" if pk is not None else "") + \
+                          ("  ·  speed measuring" if sp is None else
+                           f"  ·  speed {sp:+.2f} m/s" + (" toward" if sp < -0.02 else " away" if sp > 0.02 else " still"))
             spread = f"  ·  spread {(max(found) - min(found)) / 1000:.3f} m" if len(found) > 1 else ""
             sub.set_text(f"{now_txt}\n{rate:.1f} readings/s  ·  last {HISTORY_S} s: {len(found)} hits, "
                          f"{n_edge} near edge, {len(pts) - len(found) - n_edge} NONE{spread}")
